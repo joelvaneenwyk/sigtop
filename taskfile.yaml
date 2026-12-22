@@ -36,6 +36,7 @@ vars:
   GORELEASER: 'goreleaser'
 
   BUILD_DIR: .build
+  SQLCIPHER_DIR: pkg/sqlcipher/src
 
 env:
   VCPKG_DISABLE_METRICS: 1
@@ -102,16 +103,28 @@ tasks:
           fi
 
   deps:
+    deps: [openssl]
     cmds:
       - cmd: sudo apt-get install gcc-mingw-w64-i686
+        platforms: [linux]
       - cmd: sudo apt-get install gcc-mingw-w64-x86-64
+        platforms: [linux]
       - cmd: |
           GOOS=windows GOARCH=386 CGO_ENABLED=1 CC=i686-w64-mingw32-gcc \
             go build \
               -buildmode=c-shared -o main.dll main.go
+        platforms: [windows]
       - cmd: |
           GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
             go build -buildmode=c-shared -o main.dll main.go
+        platforms: [windows]
+
+  openssl:
+    status:
+      - brew list openssl
+    cmds:
+      - cmd: brew install openssl
+        platforms: [darwin]
 
   cross-build:
     cmds:
@@ -127,90 +140,61 @@ tasks:
             ghcr.io/gythialy/golang-cross:$GO_BUILDER_VERSION --snapshot --rm-dist
 
   sqlcipher:
-    deps: [sqlcipher-compile]
+    deps: [sqlcipher:compile]
     platforms: [linux, darwin]
     sources:
-      - '{{.BUILD_DIR}}/bld/sqlite3.c'
-      - '{{.BUILD_DIR}}/bld/sqlite3.h'
+      - '{{.SQLCIPHER_DIR}}/sqlite3.c'
+      - '{{.SQLCIPHER_DIR}}/sqlite3.h'
     generates:
       - pkg/sqlcipher/sqlite3.c
       - pkg/sqlcipher/sqlite3.h
     cmds:
-      - cmd: cp -f {{.BUILD_DIR}}/bld/sqlite3.[ch] pkg/sqlcipher/
+      - cmd: cp -f {{.SQLCIPHER_DIR}}/sqlite3.[ch] pkg/sqlcipher/
 
-  sqlcipher-clone:
+  sqlcipher:patched:
     deps: [git-submodule-init]
-    status:
-      - test -f {{.BUILD_DIR}}/sqlcipher/.git/index
-      - test -f {{.BUILD_DIR}}/sqlcipher/.gitignore
-    generates:
-      - '{{.BUILD_DIR}}/sqlcipher/.git/index'
-      - '{{.BUILD_DIR}}/sqlcipher/.gitignore'
-    cmds:
-      - cmd: mkdir -p "{{ joinPath .TASKFILE_DIR .BUILD_DIR }}"
-      - cmd: |
-          if [ ! -d "{{ joinPath .TASKFILE_DIR .BUILD_DIR "sqlcipher" }}" ]; then
-            git clone \
-              -b "{{.SQLCIPHER_RELEASE_TAG}}" \
-              https://github.com/sqlcipher/sqlcipher.git \
-              "{{ joinPath .TASKFILE_DIR .BUILD_DIR "sqlcipher" }}"
-          fi
-
-  sqlcipher-patched:
-    deps: [sqlcipher-clone]
     sources:
       - pkg/sqlcipher/sqlcipher.diff
-    generates:
-      - '{{.BUILD_DIR}}/sqlcipher/Makefile.in'
-      - '{{.BUILD_DIR}}/sqlcipher/src/crypto.h'
-      - '{{.BUILD_DIR}}/sqlcipher/src/crypto_go.c'
-      - '{{.BUILD_DIR}}/sqlcipher/src/crypto_impl.c'
-      - '{{.BUILD_DIR}}/sqlcipher/tool/mksqlite3c.tcl'
     cmds:
       - cmd: |
-          git -C "{{ joinPath .TASKFILE_DIR .BUILD_DIR "sqlcipher" }}" clean -xfd
-      - cmd: |
-          git -C "{{ joinPath .TASKFILE_DIR .BUILD_DIR "sqlcipher" }}" reset --hard "{{.SQLCIPHER_RELEASE_TAG}}"
-      - cmd: |
-          patch \
-            --directory="{{ joinPath .TASKFILE_DIR .BUILD_DIR "sqlcipher" }}" \
+          gpatch \
+            --directory="{{ joinPath .TASKFILE_DIR .SQLCIPHER_DIR }}" \
             --verbose \
             --strip=0 \
             --batch \
-            -i "{{ joinPath .TASKFILE_DIR "pkg" "sqlcipher" "sqlcipher.diff" }}"
+            -i "{{ joinPath .TASKFILE_DIR "pkg/sqlcipher/sqlcipher.diff" }}"
 
-  sqlcipher-configure:
-    deps: [sqlcipher-patched]
+  sqlcipher:configure:
+    deps: [sqlcipher:patched, deps]
     sources:
-      - '{{.BUILD_DIR}}/sqlcipher/configure'
+      - '{{.SQLCIPHER_DIR}}/configure'
     generates:
-      - '{{.BUILD_DIR}}/bld/Makefile'
-    status:
-      - test -f "{{.BUILD_DIR}}/bld/Makefile"
+      - '{{.SQLCIPHER_DIR}}/Makefile'
     vars:
-      CONFIGURE: '{{ joinPath .TASKFILE_DIR .BUILD_DIR "sqlcipher" "configure" }}'
-      BUILD_OUTPUT_PATH: '{{ joinPath .TASKFILE_DIR .BUILD_DIR "bld" }}'
+      CONFIGURE: '{{ joinPath .TASKFILE_DIR .SQLCIPHER_DIR "configure" }}'
+      BUILD_OUTPUT_PATH: '{{ joinPath .TASKFILE_DIR .SQLCIPHER_DIR }}'
     cmds:
       - cmd: |
+          export LDFLAGS="$LDFLAGS -L/opt/homebrew/opt/openssl@3/lib"
+          export CPPFLAGS="$CPPFLAGS -I/opt/homebrew/opt/openssl@3/include"
           mkdir -p "{{ fromSlash .BUILD_OUTPUT_PATH }}"
           cd "{{ fromSlash .BUILD_OUTPUT_PATH }}"
           "{{ fromSlash .CONFIGURE }}" \
-            --enable-tempstore=yes CFLAGS=-DSQLITE_HAS_CODEC
+            --enable-tempstore=yes \
+            CFLAGS=-DSQLITE_HAS_CODEC
 
-  sqlcipher-compile:
-    deps: [sqlcipher-configure]
-    preconditions:
-      - test -d "{{.BUILD_DIR}}/bld"
+  sqlcipher:compile:
+    deps: [sqlcipher:configure]
     sources:
-      - '{{.BUILD_DIR}}/bld/Makefile'
-      - '{{.BUILD_DIR}}/sqlcipher/**/*.c'
-      - '{{.BUILD_DIR}}/sqlcipher/**/*.h'
+      - '{{.SQLCIPHER_DIR}}/Makefile'
+      - '{{.SQLCIPHER_DIR}}/**/*.c'
+      - '{{.SQLCIPHER_DIR}}/**/*.h'
     generates:
-      - '{{.BUILD_DIR}}/bld/sqlite3.c'
-      - '{{.BUILD_DIR}}/bld/sqlite3.h'
+      - '{{.SQLCIPHER_DIR}}/sqlite3.c'
+      - '{{.SQLCIPHER_DIR}}/sqlite3.h'
     cmds:
       - cmd: |
-          cd "{{ joinPath .TASKFILE_DIR .BUILD_DIR "bld" }}"
+          cd "{{ joinPath .TASKFILE_DIR .SQLCIPHER_DIR }}"
           make sqlite3.c
 
   goreleaser-install:

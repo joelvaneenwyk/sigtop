@@ -45,6 +45,7 @@ godbus
 GOPATH
 goreleaser
 GORELEASER
+gpatch
 gythialy
 hmac
 HMAC
